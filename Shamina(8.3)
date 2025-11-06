@@ -1,0 +1,100 @@
+// server.js
+const express = require('express');
+const bodyParser = require('body-parser');
+const jwt = require('jsonwebtoken');
+
+const app = express();
+app.use(bodyParser.json());
+
+// Hard-coded users for demo
+const USERS = [
+  { id: 1, username: 'adminUser', password: 'adminPass', role: 'admin' },
+  { id: 2, username: 'moderatorUser', password: 'modPass', role: 'moderator' },
+  { id: 3, username: 'normalUser', password: 'userPass', role: 'user' },
+];
+
+// JWT secret and expiry
+const JWT_SECRET = 'your_very_secure_secret_key';
+const JWT_EXPIRES_IN = '1h';
+
+// LOGIN route: checks credentials, issues token with role
+app.post('/login', (req, res) => {
+  const { username, password } = req.body;
+  if (!username || !password) {
+    return res.status(400).json({ message: 'Username and password required' });
+  }
+
+  const user = USERS.find(u => u.username === username && u.password === password);
+  if (!user) {
+    return res.status(401).json({ message: 'Invalid credentials' });
+  }
+
+  const payload = { id: user.id, username: user.username, role: user.role };
+  const token = jwt.sign(payload, JWT_SECRET, { expiresIn: JWT_EXPIRES_IN });
+
+  return res.json({ token });
+});
+
+// Middleware: verify token (authentication)
+function authenticateToken(req, res, next) {
+  const authHeader = req.headers['authorization'];
+  if (!authHeader) return res.status(401).json({ message: 'Authorization header missing' });
+
+  const parts = authHeader.split(' ');
+  if (parts.length !== 2 || parts[0] !== 'Bearer') {
+    return res.status(401).json({ message: 'Authorization header malformed' });
+  }
+
+  const token = parts[1];
+  jwt.verify(token, JWT_SECRET, (err, decoded) => {
+    if (err) {
+      return res.status(401).json({ message: 'Invalid or expired token' });
+    }
+    req.user = decoded; // { id, username, role, iat, exp }
+    next();
+  });
+}
+
+// Middleware: authorize roles (authorization)
+function authorizeRoles(...allowedRoles) {
+  return (req, res, next) => {
+    if (!req.user) {
+      // should not happen if authenticateToken used before
+      return res.status(500).json({ message: 'User information missing in request' });
+    }
+    const { role } = req.user;
+    if (!allowedRoles.includes(role)) {
+      return res.status(403).json({ message: `Access denied: role '${role}' not allowed` });
+    }
+    next();
+  };
+}
+
+// Routes
+
+// Public route
+app.get('/', (req, res) => {
+  res.send('Welcome to the API. Please login to get a token.');
+});
+
+// Protected route for any authenticated user
+app.get('/profile', authenticateToken, (req, res) => {
+  res.json({ message: `Hello ${req.user.username}, your role is ${req.user.role}` });
+});
+
+// Protected route for moderator or admin
+app.get('/moderator', authenticateToken, authorizeRoles('moderator','admin'), (req, res) => {
+  res.json({ message: `Hello ${req.user.username}, you are a moderator or admin.` });
+});
+
+// Protected route for admin only
+app.get('/admin', authenticateToken, authorizeRoles('admin'), (req, res) => {
+  res.json({ message: `Hello ${req.user.username}, welcome to the admin dashboard.` });
+});
+
+// Start server
+const PORT = process.env.PORT || 3000;
+app.listen(PORT, () => {
+  console.log(`Server running on port ${PORT}`);
+});
+
